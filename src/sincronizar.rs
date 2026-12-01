@@ -22,6 +22,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+/// Depois de estourar a cota por minuto da API: o minuto vira e a volta
+/// seguinte continua de onde parou, sem a espera crescente das outras falhas
+/// (que faria a primeira volta de uma caixa grande levar horas).
+pub const ESPERA_COTA: Duration = Duration::from_secs(65);
+
 /// Espera depois de cada falha seguida: 1, 2, 5 e no máximo 15 minutos.
 pub const ESPERAS_FALHA: [Duration; 4] = [
     Duration::from_secs(60),
@@ -78,7 +83,7 @@ impl Config {
             intervalo: Duration::from_secs(numero("ARQUIVISTA_INTERVALO_S", 60, 10, 86_400)?),
             paralelo: numero("ARQUIVISTA_PARALELO", 4, 1, 16)? as usize,
             pagina: numero("ARQUIVISTA_PAGINA", 500, 1, 500)? as u32,
-            pedidos_por_minuto: numero("ARQUIVISTA_PEDIDOS_POR_MINUTO", 240, 0, 6000)? as u32,
+            pedidos_por_minuto: numero("ARQUIVISTA_PEDIDOS_POR_MINUTO", 60, 0, 6000)? as u32,
             tempo_pedido: Duration::from_secs(numero("ARQUIVISTA_TEMPO_PEDIDO_S", 120, 1, 3600)?),
             metricas: var("ARQUIVISTA_METRICAS")
                 .filter(|v| !v.trim().is_empty())
@@ -358,6 +363,14 @@ impl Sincronizador {
     }
 }
 
+/// Espera depois de uma falha, a n-ésima seguida (n ≥ 1).
+pub fn espera_depois(falha: &Falha, n: u64) -> Duration {
+    match falha {
+        Falha::Cota(_) => ESPERA_COTA,
+        _ => espera_falha(n),
+    }
+}
+
 /// Espera depois da n-ésima falha seguida (n ≥ 1).
 pub fn espera_falha(n: u64) -> Duration {
     let i = (n.max(1) - 1).min(ESPERAS_FALHA.len() as u64 - 1) as usize;
@@ -390,7 +403,7 @@ mod testes {
         assert_eq!(c.intervalo, Duration::from_secs(60));
         assert_eq!(c.paralelo, 4);
         assert_eq!(c.pagina, 500);
-        assert_eq!(c.pedidos_por_minuto, 240);
+        assert_eq!(c.pedidos_por_minuto, 60);
         assert_eq!(c.metricas, None);
         assert_eq!(c.tempo_pedido, Duration::from_secs(120));
         assert_eq!(c.api_gmail, "https://gmail.googleapis.com");
@@ -422,6 +435,17 @@ mod testes {
         let c = Config::de(ambiente(&v)).unwrap();
         assert_eq!(c.metricas, Some(PathBuf::from("/m/arquivista.prom")));
         assert_eq!(c.intervalo, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn cota_espera_o_minuto_virar_sem_crescer() {
+        for n in [1, 3, 20] {
+            assert_eq!(espera_depois(&Falha::Cota("x".into()), n), ESPERA_COTA);
+        }
+        assert_eq!(
+            espera_depois(&Falha::Temporaria("x".into()), 4),
+            Duration::from_secs(900)
+        );
     }
 
     #[test]

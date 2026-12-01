@@ -674,7 +674,7 @@ async fn cota_estourada_para_os_downloads() {
     cfg.pagina = 100;
     let mut s = Sincronizador::new(&cfg).unwrap();
     let e = s.ciclo().await.unwrap_err();
-    assert!(e.to_string().contains("(cota)"), "{e}");
+    assert!(matches!(e, arquivista::gmail::Falha::Cota(_)), "{e}");
     let pedidos_raw = pedidos(&m, "raw");
     assert!(
         pedidos_raw <= 10 + 4,

@@ -75,16 +75,23 @@ seguro.
 
 ## Cota da API
 
-A Gmail API tem cota por usuário e por minuto. Na primeira volta real
-(01/12/2026), 282 downloads em 9 s já deram `403 Quota exceeded for quota
-metric 'Total Query Cost' and limit 'Units per minute per user'`, e a versão
-de então seguiu pedindo as outras 3 mil mensagens, todas com 403. Agora:
+A Gmail API tem cota por usuário e por minuto ("Units per minute per user",
+métrica "Total Query Cost"), e neste projeto do Google ela é bem mais baixa
+que os 15 mil por minuto da documentação. Medido em 01/12/2026:
 
-- todo pedido passa por um ritmo (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 240 por
+- sem ritmo, 282 downloads em 9 s e o primeiro 403; a versão de então seguiu
+  pedindo as outras 3 mil mensagens, todas com 403;
+- a 240 por minuto (com a cota ainda gasta pelos 403), 152 pedidos e outro
+  403.
+
+Por isso:
+
+- todo pedido passa por um ritmo (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 60 por
   padrão, espaçados por igual, valendo para os `paralelo` juntos);
 - o primeiro erro para a volta ali mesmo: os downloads em andamento são
-  cancelados, o que já foi gravado fica, e a volta seguinte (1 min depois)
-  continua.
+  cancelados, o que já foi gravado fica;
+- 429 e 403 de cota são `Falha::Cota`: a próxima volta vem em 65 s, sem a
+  espera crescente das outras falhas.
 
 ## Falhas e métricas
 

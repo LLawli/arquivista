@@ -30,8 +30,11 @@ const BASE64URL: GeneralPurpose = GeneralPurpose::new(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Falha {
-    /// Rede, 5xx, 429, token: a próxima volta tenta de novo.
+    /// Rede, 5xx, token: a próxima volta tenta de novo.
     Temporaria(String),
+    /// 429, ou 403 de cota: o limite por minuto da API acabou. Passa sozinho
+    /// quando o minuto vira.
+    Cota(String),
     /// 404: a mensagem não existe mais, ou o historyId é velho demais.
     NaoExiste,
 }
@@ -39,7 +42,7 @@ pub enum Falha {
 impl std::fmt::Display for Falha {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Falha::Temporaria(m) => f.write_str(m),
+            Falha::Temporaria(m) | Falha::Cota(m) => f.write_str(m),
             Falha::NaoExiste => f.write_str("HTTP 404"),
         }
     }
@@ -182,6 +185,16 @@ pub struct Gmail {
     proximo: Mutex<Instant>,
     acesso: Mutex<Option<(String, Instant)>>,
     token_ok: AtomicBool,
+}
+
+/// [`Falha::Cota`] ou [`Falha::Temporaria`], com o texto de [`resumo_erro`].
+pub fn falha_http(status: StatusCode, corpo: &str) -> Falha {
+    let texto = resumo_erro(status, corpo);
+    if texto.contains(" (cota): ") {
+        Falha::Cota(texto)
+    } else {
+        Falha::Temporaria(texto)
+    }
 }
 
 /// `HTTP 403 (cota): <message do Google>`. O corpo de erro da API é JSON
@@ -331,7 +344,7 @@ impl Gmail {
             }
             if !status.is_success() {
                 let corpo = r.text().await.unwrap_or_default();
-                return Err(Falha::Temporaria(resumo_erro(status, &corpo)));
+                return Err(falha_http(status, &corpo));
             }
             return r
                 .json()
@@ -462,6 +475,22 @@ mod testes {
             "HTTP 403 (cota): Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'"
         );
         assert!(resumo_erro(StatusCode::TOO_MANY_REQUESTS, "x").starts_with("HTTP 429 (cota): x"));
+        assert!(matches!(
+            falha_http(StatusCode::FORBIDDEN, cota),
+            Falha::Cota(_)
+        ));
+        assert!(matches!(
+            falha_http(StatusCode::TOO_MANY_REQUESTS, ""),
+            Falha::Cota(_)
+        ));
+        assert!(matches!(
+            falha_http(StatusCode::FORBIDDEN, "{}"),
+            Falha::Temporaria(_)
+        ));
+        assert!(matches!(
+            falha_http(StatusCode::INTERNAL_SERVER_ERROR, ""),
+            Falha::Temporaria(_)
+        ));
         assert_eq!(
             resumo_erro(
                 StatusCode::FORBIDDEN,

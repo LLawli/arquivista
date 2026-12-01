@@ -1,5 +1,5 @@
 use arquivista::arquivo::Arquivo;
-use arquivista::sincronizar::{Config, Sincronizador, espera_falha};
+use arquivista::sincronizar::{Config, Sincronizador, espera_depois};
 use arquivista::{autorizar, log, metricas};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -147,7 +147,7 @@ fn rodar() -> Result<(), String> {
                     }
                     Err(e) => {
                         let n = s.metricas.falhas_consecutivas.load(Ordering::Relaxed);
-                        let espera = espera_falha(n);
+                        let espera = espera_depois(&e, n);
                         log::aviso(
                             "falhou",
                             &[

@@ -20,8 +20,10 @@ Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Métricas num `.prom` para o textfile collector do node-exporter e regras de
   alerta testadas com promtool (`docs/alertas/`).
 - Dockerfile multi-stage, usuário não-root.
-- Ritmo de pedidos à API (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 240 por padrão),
-  para a volta completa caber na cota por minuto do Gmail.
+- Ritmo de pedidos à API (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 60 por padrão),
+  para a volta completa caber na cota por minuto do Gmail. Cota estourada
+  mesmo assim: espera 65 s e continua, sem a espera crescente das outras
+  falhas.
 
 ### Corrigido
 
