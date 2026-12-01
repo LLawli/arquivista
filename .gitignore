@@ -5,3 +5,4 @@
 cliente*.json
 client_secret*.json
 *.prom
+/dist

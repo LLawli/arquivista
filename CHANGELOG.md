@@ -19,7 +19,11 @@ Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - `arquivista uma-vez` e `arquivista estado`.
 - Métricas num `.prom` para o textfile collector do node-exporter e regras de
   alerta testadas com promtool (`docs/alertas/`).
-- Dockerfile multi-stage, usuário não-root.
+- Imagem FROM scratch (~3 MB): só o binário estático (musl), usuário
+  não-root. O Dockerfile compila do código ou, no release, usa o binário já
+  compilado.
+- Release por tag: binários estáticos para x86_64 e aarch64 e a imagem no
+  GHCR (`ghcr.io/llawli/arquivista:<versão>`) para amd64 e arm64.
 - Ritmo de pedidos à API (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 60 por padrão),
   para a volta completa caber na cota por minuto do Gmail. Cota estourada
   mesmo assim: espera 65 s e continua, sem a espera crescente das outras

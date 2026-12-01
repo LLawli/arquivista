@@ -36,14 +36,21 @@ Decisões e formato em disco: [docs/arquitetura.md](docs/arquitetura.md).
 
 ## Instalar
 
-Em container. O [Dockerfile](Dockerfile) gera uma imagem de ~80 MB, com um
-binário de 2,5 MB:
+Em container. Cada versão publica uma imagem FROM scratch (~3 MB, só o
+binário estático) para amd64 e arm64, e o binário em
+[Releases](https://github.com/LLawli/arquivista/releases):
+
+```sh
+docker pull ghcr.io/llawli/arquivista:<versão>
+```
+
+Ou a imagem do código, pelo [Dockerfile](Dockerfile):
 
 ```sh
 docker build --build-arg REVISAO=$(git rev-parse --short HEAD) -t arquivista:<rev> .
 ```
 
-Ou do código, com Rust 1.85+:
+Ou o binário do código, com Rust 1.85+:
 
 ```sh
 cargo install --locked --git https://github.com/LLawli/arquivista
@@ -133,5 +140,13 @@ clippy sem warnings, os testes (unitários e de ponta a ponta contra um Gmail
 falso), `cargo audit` e o promtool nas regras de alerta. Toda mudança de
 comportamento visível entra em `## [Unreleased]` do
 [CHANGELOG](CHANGELOG.md).
+
+Release: `cargo set-version <versão>` (do cargo-edit), `## [Unreleased]`
+vira `## [<versão>] - <AAAA-MM-DD>` com um `## [Unreleased]` vazio em cima,
+commit e `git tag -a v<versão> -m v<versão>` e `git push origin v<versão>`.
+O workflow `release` compila estático (musl) em x86_64 e aarch64, testa,
+publica a imagem `ghcr.io/llawli/arquivista:<versão>` (e `latest`) com esses
+mesmos binários e cria o release. No primeiro release, o pacote nasce privado
+no GHCR: torne-o público em Packages, Package settings.
 
 Licença [GPL-3.0-or-later](LICENSE).

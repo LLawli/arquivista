@@ -1,0 +1,153 @@
+# Release por tag: `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`
+# (ver o README, seção Desenvolver). Compila uma vez por arquitetura,
+# estático (musl), num runner nativo; testa esse mesmo alvo; empacota com
+# scripts/empacotar.sh (tarball e sha256); monta a imagem FROM scratch com os
+# mesmos binários, sem compilar de novo, e publica no GHCR para amd64 e
+# arm64; e cria o release com a seção da versão no CHANGELOG.md como notas.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag já publicada (ex.: v0.1.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  binarios:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, alvo: x86_64-unknown-linux-musl, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, alvo: aarch64-unknown-linux-musl, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.alvo }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.alvo }}
+      # o ring compila C e assembly: com o musl-gcc, o binário sai estático
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: A tag bate com a versão do Cargo.toml
+        run: |
+          versao=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "v$versao" != "$TAG" ]; then
+            echo "tag $TAG, Cargo.toml $versao" >&2
+            exit 1
+          fi
+          echo "VERSAO=$versao" >>"$GITHUB_ENV"
+      - run: cargo test --locked --target ${{ matrix.alvo }}
+      - run: cargo build --release --locked --target ${{ matrix.alvo }}
+      - name: O binário é estático (a imagem é FROM scratch)
+        run: |
+          bin="target/${{ matrix.alvo }}/release/arquivista"
+          file "$bin" | tee /dev/stderr | grep -Eq 'static(-pie)? linked'
+          "$bin" --version
+      - run: scripts/empacotar.sh "target/${{ matrix.alvo }}/release/arquivista" "$VERSAO" "${{ matrix.alvo }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacotes-${{ matrix.alvo }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binario-${{ matrix.arch }}
+          path: target/${{ matrix.alvo }}/release/arquivista
+          if-no-files-found: error
+          retention-days: 1
+
+  # Só COPY sobre scratch: as duas plataformas saem do mesmo runner, sem
+  # emulação e sem compilar de novo (ORIGEM=pronto no Dockerfile).
+  imagem:
+    needs: binarios
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: binarios
+          pattern: binario-*
+      - name: Monta dist/imagem/<arch>/
+        run: |
+          for arch in amd64 arm64; do
+            install -Dm755 "binarios/binario-$arch/arquivista" "dist/imagem/$arch/arquivista"
+            install -d -m755 "dist/imagem/$arch/dados"
+          done
+          file dist/imagem/*/arquivista
+          {
+            echo "IMAGEM=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "REVISAO=$(git rev-parse --short HEAD)"
+            echo "VERSAO=${TAG#v}"
+          } >>"$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            ORIGEM=pronto
+            REVISAO=${{ env.REVISAO }}
+          labels: org.opencontainers.image.version=${{ env.VERSAO }}
+          annotations: |
+            index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            index:org.opencontainers.image.licenses=GPL-3.0-or-later
+          tags: |
+            ${{ env.IMAGEM }}:${{ env.VERSAO }}
+            ${{ env.IMAGEM }}:latest
+          push: true
+      - name: Confere as duas plataformas
+        run: |
+          docker buildx imagetools inspect "$IMAGEM:$VERSAO" | tee inspect.txt
+          grep -q 'linux/amd64' inspect.txt
+          grep -q 'linux/arm64' inspect.txt
+          docker run --rm --platform linux/amd64 "$IMAGEM:$VERSAO" --version
+
+  publicar:
+    needs: [binarios, imagem]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: pacotes-*
+          merge-multiple: true
+      - name: Confere os artefatos
+        run: |
+          ls -l dist
+          # 2 arquiteturas, um tarball cada, com o seu .sha256
+          test "$(find dist -name '*.sha256' | wc -l)" -eq 2
+          cd dist && cat ./*.sha256 | sha256sum -c -
+      - run: scripts/notas-release.sh "$TAG" dist >notas.md
+      - name: Publica
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/* --title "arquivista $TAG" --notes-file notas.md --verify-tag
