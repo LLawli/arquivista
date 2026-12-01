@@ -1,0 +1,12 @@
+# Memória do ai-memory deste checkout: projeto próprio, não o da vps (que só
+# faz o deploy).
+workspace = "default"
+project   = "arquivista"
+
+# Segredos do OAuth nunca viram observação.
+[capture]
+ignore_paths = [
+  "**/*.env",
+  "**/cliente*.json",
+  "**/client_secret*.json",
+]

@@ -1,0 +1,7 @@
+/target
+# o .env do autorizar (cliente e refresh token) e o cliente OAuth do Google
+*.env
+!.env.example
+cliente*.json
+client_secret*.json
+*.prom

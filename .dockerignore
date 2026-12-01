@@ -1,0 +1,6 @@
+target/
+.git/
+.jj/
+*.env
+cliente*.json
+client_secret*.json

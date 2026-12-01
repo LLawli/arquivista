@@ -1,0 +1,84 @@
+# promtool test rules docs/alertas/testes.yml
+rule_files: [regras.yml]
+evaluation_interval: 1m
+tests:
+  # tudo normal: nenhum alerta e nenhuma amostra (o Grafana vê "sem dados")
+  - interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/rootfs/var/lib/node-exporter/arquivista.prom"}'
+        values: '0+60x600'
+      - series: arquivista_ultimo_sucesso_timestamp_seconds
+        values: '0+60x600'
+      - series: arquivista_token_ok
+        values: '1x600'
+    alert_rule_test:
+      - { eval_time: 9h, alertname: ArquivistaSemSincronizar, exp_alerts: [] }
+      - { eval_time: 9h, alertname: ArquivistaParado, exp_alerts: [] }
+      - { eval_time: 9h, alertname: ArquivistaTokenRecusado, exp_alerts: [] }
+    promql_expr_test:
+      - expr: (time() - max(arquivista_ultimo_sucesso_timestamp_seconds)) > 6 * 3600
+        eval_time: 9h
+        exp_samples: []
+
+  # Gmail fora por 5 h (falhas seguidas, processo vivo): não alerta. O
+  # último sucesso para em 1 h e volta às 6 h.
+  - interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/rootfs/var/lib/node-exporter/arquivista.prom"}'
+        values: '0+60x600'
+      - series: arquivista_ultimo_sucesso_timestamp_seconds
+        values: '0+60x60 3600x300 21600+60x240'
+      - series: arquivista_token_ok
+        values: '1x600'
+    alert_rule_test:
+      - { eval_time: 5h59m, alertname: ArquivistaSemSincronizar, exp_alerts: [] }
+      - { eval_time: 9h, alertname: ArquivistaSemSincronizar, exp_alerts: [] }
+
+  # Gmail fora de vez a partir de 1 h: alerta às 7 h (6 h sem sucesso) mais
+  # os 10 min de espera
+  - interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/rootfs/var/lib/node-exporter/arquivista.prom"}'
+        values: '0+60x600'
+      - series: arquivista_ultimo_sucesso_timestamp_seconds
+        values: '0+60x60 3600x540'
+    alert_rule_test:
+      - { eval_time: 7h5m, alertname: ArquivistaSemSincronizar, exp_alerts: [] }
+      - eval_time: 7h12m
+        alertname: ArquivistaSemSincronizar
+        exp_alerts: [{ exp_labels: {} }]
+
+  # processo para em 1 h: o .prom congela; alerta depois de 15 min de atraso
+  # mais 5 de espera
+  - interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/rootfs/var/lib/node-exporter/arquivista.prom"}'
+        values: '0+60x60 3600x60'
+    alert_rule_test:
+      - { eval_time: 1h18m, alertname: ArquivistaParado, exp_alerts: [] }
+      - eval_time: 1h22m
+        alertname: ArquivistaParado
+        exp_alerts: [{ exp_labels: {} }]
+
+  # sem a série (node-exporter não vê o arquivo): também é parado
+  - interval: 1m
+    input_series:
+      - series: arquivista_token_ok
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ArquivistaParado
+        exp_alerts: [{ exp_labels: {} }]
+
+  # token recusado por 30 min (o Google piscou): nada; recusado de novo a
+  # partir de 1h13m: alerta 1 h depois
+  - interval: 1m
+    input_series:
+      - series: arquivista_token_ok
+        values: '1x10 0x30 1x30 0x90'
+    alert_rule_test:
+      - { eval_time: 40m, alertname: ArquivistaTokenRecusado, exp_alerts: [] }
+      - { eval_time: 2h, alertname: ArquivistaTokenRecusado, exp_alerts: [] }
+      - eval_time: 2h15m
+        alertname: ArquivistaTokenRecusado
+        exp_alerts: [{ exp_labels: {} }]

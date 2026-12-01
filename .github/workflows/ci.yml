@@ -1,0 +1,35 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PROMETHEUS_VERSAO: 3.8.1
+
+jobs:
+  gates:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2.88.0
+        with:
+          tool: cargo-audit
+      - name: promtool (conferido pelo sha256sums.txt do release)
+        run: |
+          arq="prometheus-$PROMETHEUS_VERSAO.linux-amd64.tar.gz"
+          base="https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSAO"
+          curl -fsSLO "$base/$arq"
+          curl -fsSLO "$base/sha256sums.txt"
+          grep " $arq\$" sha256sums.txt | sha256sum -c -
+          tar -xzf "$arq" --strip-components=1 "prometheus-$PROMETHEUS_VERSAO.linux-amd64/promtool"
+          sudo install -m 0755 promtool /usr/local/bin/promtool
+      # o mesmo comando dos gates locais
+      - run: scripts/ci.sh

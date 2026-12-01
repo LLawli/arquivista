@@ -1,0 +1,29 @@
+# Regras de alerta do arquivista em PromQL, testadas com promtool
+# (testes.yml). Cada expressão devolve um valor positivo quando há problema e
+# nada quando está tudo bem: no Grafana, condição "A > 0" e "sem dados" = OK.
+# As métricas vêm do textfile collector do node-exporter
+# (ARQUIVISTA_METRICAS=.../arquivista.prom).
+#
+# O arquivista depende do Gmail: uma volta que falha (rede, 5xx, 429) é
+# esperada e não alerta. Só a falha que dura.
+groups:
+  - name: arquivista
+    rules:
+      # Nenhuma volta bem-sucedida há 6 h. A hora do último sucesso fica no
+      # estado em disco, então um restart não zera a contagem.
+      - alert: ArquivistaSemSincronizar
+        expr: (time() - max(arquivista_ultimo_sucesso_timestamp_seconds)) > 6 * 3600
+        for: 10m
+      # O .prom é regravado a cada 30 s, mesmo no meio de uma volta longa:
+      # arquivo velho ou ausente é processo parado (ou node-exporter sem o
+      # textfile collector).
+      - alert: ArquivistaParado
+        expr: >-
+          (time() - max(node_textfile_mtime_seconds{file=~".*/arquivista\\.prom"})) > 900
+          or absent(node_textfile_mtime_seconds{file=~".*/arquivista\\.prom"})
+        for: 5m
+      # O Google recusou o refresh token (revogado, senha trocada, app em
+      # Testing): não se resolve sozinho.
+      - alert: ArquivistaTokenRecusado
+        expr: max(1 - arquivista_token_ok) > 0
+        for: 1h
