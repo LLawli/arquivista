@@ -4,6 +4,8 @@ Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
 ### Adicionado
 
 - Arquivo do Gmail em Maildir (`LAYOUT=fs`) pela Gmail API, só leitura:
@@ -35,3 +37,6 @@ Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   a volta ali mesmo, em vez de seguir pedindo todas as mensagens restantes.
   Erros da API aparecem no log pelo `message` do Google, com `(cota)` quando
   é o limite de uso.
+
+[Unreleased]: https://github.com/LLawli/arquivista/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/LLawli/arquivista/releases/tag/v0.1.0
