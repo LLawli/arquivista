@@ -73,6 +73,19 @@ Entre dois `await` do sincronizador, memória e disco estão sempre de acordo:
 os métodos do `Arquivo` não esperam. Parar o processo no meio de uma volta é
 seguro.
 
+## Cota da API
+
+A Gmail API tem cota por usuário e por minuto. Na primeira volta real
+(01/12/2026), 282 downloads em 9 s já deram `403 Quota exceeded for quota
+metric 'Total Query Cost' and limit 'Units per minute per user'`, e a versão
+de então seguiu pedindo as outras 3 mil mensagens, todas com 403. Agora:
+
+- todo pedido passa por um ritmo (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 240 por
+  padrão, espaçados por igual, valendo para os `paralelo` juntos);
+- o primeiro erro para a volta ali mesmo: os downloads em andamento são
+  cancelados, o que já foi gravado fica, e a volta seguinte (1 min depois)
+  continua.
+
 ## Falhas e métricas
 
 Toda falha é temporária para o laço: espera 1, 2, 5 e no máximo 15 min e

@@ -23,6 +23,10 @@ nada do arquivo.
   `UIDVALIDITY genuinely changed`.
 - **Prazo em todo pedido.** Uma resposta que trava vira falha em 2 min; a
   volta seguinte tenta de novo, esperando 1, 2, 5 e no máximo 15 min.
+- **Dentro da cota da API.** No máximo 240 pedidos por minuto, espaçados; se
+  a cota estourar mesmo assim, a volta para no primeiro 403 (sem gastar mais
+  cota) e a seguinte continua de onde parou. A primeira volta de uma caixa
+  de 3,3 mil mensagens leva uns 15 min.
 - **Métricas para o Prometheus**, num `.prom` para o textfile collector do
   node-exporter, e [regras de alerta](docs/alertas/) que só disparam com
   falha que dura.
@@ -94,6 +98,7 @@ Configuração pelo ambiente (ver [.env.example](.env.example)):
 | `ARQUIVISTA_DADOS` | `/dados` | `maildir/` e `estado/` ficam aqui |
 | `ARQUIVISTA_INTERVALO_S` | `60` | entre uma volta bem-sucedida e a próxima |
 | `ARQUIVISTA_PARALELO` | `4` | downloads ao mesmo tempo |
+| `ARQUIVISTA_PEDIDOS_POR_MINUTO` | `240` | teto de pedidos à API, espaçados por igual (`0`: sem teto) |
 | `ARQUIVISTA_TEMPO_PEDIDO_S` | `120` | prazo de cada pedido à API, corpo incluído |
 | `ARQUIVISTA_METRICAS` | | arquivo `.prom`; vazio desliga |
 

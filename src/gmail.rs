@@ -12,8 +12,9 @@ use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 pub const ESCOPO: &str = "https://www.googleapis.com/auth/gmail.readonly";
 pub const API_PADRAO: &str = "https://gmail.googleapis.com";
@@ -176,8 +177,33 @@ pub struct Gmail {
     token_url: String,
     credenciais: Credenciais,
     pagina: u32,
+    /// Espaço mínimo entre o início de dois pedidos à API (zero: sem ritmo).
+    espaco: Duration,
+    proximo: Mutex<Instant>,
     acesso: Mutex<Option<(String, Instant)>>,
     token_ok: AtomicBool,
+}
+
+/// `HTTP 403 (cota): <message do Google>`. O corpo de erro da API é JSON
+/// (`{"error": {"message": ...}}`); só o `message` vai para o log.
+pub fn resumo_erro(status: StatusCode, corpo: &str) -> String {
+    let mensagem = serde_json::from_str::<serde_json::Value>(corpo)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| corpo.to_string());
+    let cota = status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN
+            && (mensagem.contains("Quota exceeded") || mensagem.contains("Rate Limit")));
+    format!(
+        "HTTP {}{}: {}",
+        status.as_u16(),
+        if cota { " (cota)" } else { "" },
+        mensagem
+            .chars()
+            .take(300)
+            .collect::<String>()
+            .replace(['\n', '\r'], " ")
+    )
 }
 
 fn erro_rede(e: reqwest::Error) -> Falha {
@@ -195,6 +221,7 @@ impl Gmail {
         token_url: &str,
         credenciais: Credenciais,
         pagina: u32,
+        pedidos_por_minuto: u32,
     ) -> Gmail {
         Gmail {
             http,
@@ -202,6 +229,12 @@ impl Gmail {
             token_url: token_url.to_string(),
             credenciais,
             pagina: pagina.clamp(1, 500),
+            espaco: if pedidos_por_minuto == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(60) / pedidos_por_minuto
+            },
+            proximo: Mutex::new(Instant::now()),
             acesso: Mutex::new(None),
             token_ok: AtomicBool::new(true),
         }
@@ -258,11 +291,28 @@ impl Gmail {
 
     /// GET em `/gmail/v1/users/me/<caminho>`; um 401 renova o token e tenta
     /// uma vez mais.
+    /// Espera a vez deste pedido: no máximo `pedidos_por_minuto`, espaçados
+    /// por igual. A cota da Gmail API é por usuário e por minuto; passar dela
+    /// dá 403/429 em tudo até o minuto virar.
+    async fn esperar_vez(&self) {
+        if self.espaco.is_zero() {
+            return;
+        }
+        let alvo = {
+            let mut p = self.proximo.lock().await;
+            let alvo = (*p).max(Instant::now());
+            *p = alvo + self.espaco;
+            alvo
+        };
+        tokio::time::sleep_until(alvo).await;
+    }
+
     async fn get<T: DeserializeOwned>(&self, caminho: &str) -> Result<T, Falha> {
         let url = format!("{}/gmail/v1/users/me/{caminho}", self.api);
         let mut renovou = false;
         loop {
             let token = self.token().await?;
+            self.esperar_vez().await;
             let r = self
                 .http
                 .get(&url)
@@ -281,15 +331,7 @@ impl Gmail {
             }
             if !status.is_success() {
                 let corpo = r.text().await.unwrap_or_default();
-                return Err(Falha::Temporaria(format!(
-                    "HTTP {}: {}",
-                    status.as_u16(),
-                    corpo
-                        .chars()
-                        .take(200)
-                        .collect::<String>()
-                        .replace(['\n', '\r'], " ")
-                )));
+                return Err(Falha::Temporaria(resumo_erro(status, &corpo)));
             }
             return r
                 .json()
@@ -410,6 +452,27 @@ mod testes {
         assert_eq!(m.internal_ms(), 1_700_000_000_123);
         assert!(m.tem("UNREAD"));
         assert!(!m.tem("STARRED"));
+    }
+
+    #[test]
+    fn erros_da_api_resumidos() {
+        let cota = r#"{"error":{"code":403,"message":"Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'","status":"PERMISSION_DENIED"}}"#;
+        assert_eq!(
+            resumo_erro(StatusCode::FORBIDDEN, cota),
+            "HTTP 403 (cota): Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'"
+        );
+        assert!(resumo_erro(StatusCode::TOO_MANY_REQUESTS, "x").starts_with("HTTP 429 (cota): x"));
+        assert_eq!(
+            resumo_erro(
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"message":"Insufficient Permission"}}"#
+            ),
+            "HTTP 403: Insufficient Permission"
+        );
+        assert_eq!(
+            resumo_erro(StatusCode::BAD_GATEWAY, "<html>\nerro</html>"),
+            "HTTP 502: <html> erro</html>"
+        );
     }
 
     #[test]

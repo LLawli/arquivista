@@ -20,3 +20,12 @@ Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Métricas num `.prom` para o textfile collector do node-exporter e regras de
   alerta testadas com promtool (`docs/alertas/`).
 - Dockerfile multi-stage, usuário não-root.
+- Ritmo de pedidos à API (`ARQUIVISTA_PEDIDOS_POR_MINUTO`, 240 por padrão),
+  para a volta completa caber na cota por minuto do Gmail.
+
+### Corrigido
+
+- Um erro no meio dos downloads (a cota da API estourada, por exemplo) para
+  a volta ali mesmo, em vez de seguir pedindo todas as mensagens restantes.
+  Erros da API aparecem no log pelo `message` do Google, com `(cota)` quando
+  é o limite de uso.

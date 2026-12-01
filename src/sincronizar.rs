@@ -37,6 +37,8 @@ pub struct Config {
     pub intervalo: Duration,
     pub paralelo: usize,
     pub pagina: u32,
+    /// Teto de pedidos à API por minuto, espaçados por igual (0: sem teto).
+    pub pedidos_por_minuto: u32,
     pub metricas: Option<PathBuf>,
     /// Prazo de cada pedido à API, corpo incluído. Uma mensagem de 25 MB vem
     /// em ~34 MB de base64 dentro do JSON.
@@ -76,6 +78,7 @@ impl Config {
             intervalo: Duration::from_secs(numero("ARQUIVISTA_INTERVALO_S", 60, 10, 86_400)?),
             paralelo: numero("ARQUIVISTA_PARALELO", 4, 1, 16)? as usize,
             pagina: numero("ARQUIVISTA_PAGINA", 500, 1, 500)? as u32,
+            pedidos_por_minuto: numero("ARQUIVISTA_PEDIDOS_POR_MINUTO", 240, 0, 6000)? as u32,
             tempo_pedido: Duration::from_secs(numero("ARQUIVISTA_TEMPO_PEDIDO_S", 120, 1, 3600)?),
             metricas: var("ARQUIVISTA_METRICAS")
                 .filter(|v| !v.trim().is_empty())
@@ -122,6 +125,7 @@ impl Sincronizador {
             &config.api_token,
             config.credenciais.clone(),
             config.pagina,
+            config.pedidos_por_minuto,
         );
         let s = Sincronizador {
             gmail,
@@ -267,7 +271,12 @@ impl Sincronizador {
                         resumo.apagadas += 1;
                     }
                 }
-                Err(e) => falha = Some(e),
+                Err(e) => {
+                    // Para no primeiro erro: com a cota estourada, todo pedido
+                    // seguinte falharia também (e gastaria mais cota).
+                    falha = Some(e);
+                    break;
+                }
                 Ok(m) if fora_do_arquivo(&m) => {
                     if local && !self.arquivo.mensagem(&id).is_some_and(|x| x.apagada) {
                         self.arquivo.marcar_apagada(&id).map_err(erro_disco)?;
@@ -282,18 +291,19 @@ impl Sincronizador {
             }
         }
         drop(estados);
-        resumo.baixadas = self.baixar(baixar).await?;
         if let Some(e) = falha {
             // o historyId fica onde estava: a próxima volta refaz
             return Err(e);
         }
+        resumo.baixadas = self.baixar(baixar).await?;
         self.arquivo.concluir(novo).map_err(erro_disco)?;
         Ok(resumo)
     }
 
     /// Baixa e grava, `paralelo` por vez. Uma mensagem que some no meio
-    /// (404) é pulada; qualquer outra falha é devolvida depois de gravar o que
-    /// deu certo (na próxima volta só falta o resto).
+    /// (404) é pulada. Qualquer outra falha para os downloads ali mesmo (os
+    /// que estão em andamento são cancelados) e é devolvida: o que já foi
+    /// gravado fica, e a próxima volta só baixa o resto.
     async fn baixar(&mut self, ids: Vec<String>) -> Result<usize, Falha> {
         let total = ids.len();
         if total > 0 {
@@ -337,6 +347,7 @@ impl Sincronizador {
                         &[("id", &id), ("erro", &e.to_string())],
                     );
                     falha = Some(e);
+                    break;
                 }
             }
         }
@@ -379,6 +390,7 @@ mod testes {
         assert_eq!(c.intervalo, Duration::from_secs(60));
         assert_eq!(c.paralelo, 4);
         assert_eq!(c.pagina, 500);
+        assert_eq!(c.pedidos_por_minuto, 240);
         assert_eq!(c.metricas, None);
         assert_eq!(c.tempo_pedido, Duration::from_secs(120));
         assert_eq!(c.api_gmail, "https://gmail.googleapis.com");

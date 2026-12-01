@@ -40,6 +40,9 @@ struct Caixa {
     hid_minimo: u64,
     falhar_raw: BTreeSet<String>,
     falhar_minimal: BTreeSet<String>,
+    /// downloads (`format=raw`) que ainda cabem na cota; `None`: sem limite.
+    /// Esgotada, todo pedido responde 403 de cota, como o Gmail.
+    cota_raw: Option<u32>,
     atraso: Duration,
     token_recusado: bool,
     pedidos: HashMap<&'static str, u32>,
@@ -153,7 +156,8 @@ async fn perfil(State(m): State<Mock>, h: HeaderMap) -> Response {
     if !autorizado(&h) {
         return nao_autorizado();
     }
-    let c = m.lock().unwrap();
+    let mut c = m.lock().unwrap();
+    c.contar("perfil");
     Json(json!({"emailAddress": "a@b", "historyId": c.hid.to_string()})).into_response()
 }
 
@@ -162,7 +166,8 @@ async fn labels(State(m): State<Mock>, h: HeaderMap) -> Response {
         return nao_autorizado();
     }
     atrasar(&m).await;
-    let c = m.lock().unwrap();
+    let mut c = m.lock().unwrap();
+    c.contar("labels");
     let l: Vec<Value> = c
         .labels
         .iter()
@@ -228,6 +233,19 @@ async fn mensagem(
     }
     let mut c = m.lock().unwrap();
     c.contar(if crua { "raw" } else { "minimal" });
+    if crua {
+        match c.cota_raw {
+            Some(0) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    r#"{"error":{"code":403,"message":"Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'","status":"PERMISSION_DENIED"}}"#,
+                )
+                    .into_response();
+            }
+            Some(n) => c.cota_raw = Some(n - 1),
+            None => {}
+        }
+    }
     if (crua && c.falhar_raw.contains(&id)) || (!crua && c.falhar_minimal.contains(&id)) {
         return (StatusCode::INTERNAL_SERVER_ERROR, "{}").into_response();
     }
@@ -326,6 +344,7 @@ fn config(d: &DirTemp, end: SocketAddr) -> Config {
         paralelo: 3,
         // páginas pequenas para exercitar a paginação
         pagina: 2,
+        pedidos_por_minuto: 0,
         metricas: None,
         tempo_pedido: Duration::from_secs(10),
         api_gmail: format!("http://{end}"),
@@ -526,7 +545,10 @@ async fn historico_expirado_refaz_completa_sem_baixar_de_novo() {
 async fn falha_no_meio_nao_avanca_o_historico() {
     let d = DirTemp::novo("falha");
     let (m, end) = subir(caixa_inicial()).await;
-    let mut s = Sincronizador::new(&config(&d, end)).unwrap();
+    // um por vez: d1 antes de d2, sem cancelar nada em andamento
+    let mut cfg = config(&d, end);
+    cfg.paralelo = 1;
+    let mut s = Sincronizador::new(&cfg).unwrap();
     s.ciclo().await.unwrap();
     let antes = s.arquivo().history_id().unwrap().to_string();
     {
@@ -562,7 +584,7 @@ async fn falha_no_meio_nao_avanca_o_historico() {
     m.lock().unwrap().falhar_minimal.clear();
     // e reabrir do disco (como depois de um restart) continua de onde parou
     drop(s);
-    let mut s = Sincronizador::new(&config(&d, end)).unwrap();
+    let mut s = Sincronizador::new(&cfg).unwrap();
     s.ciclo().await.unwrap();
     assert_eq!(ids_em(&d, "INBOX"), ["a1", "a2", "a5", "d1", "d2"]);
     assert!(nome(&d, "a3").ends_with(":2,FS"));
@@ -632,4 +654,78 @@ async fn muitas_mensagens_em_paralelo() {
             .is_none()
     );
     let _ = Path::new("");
+}
+
+/// A cota da API acaba no meio da volta completa: os downloads param ali (sem
+/// martelar a API com pedidos que vão falhar), o que veio fica, e a volta
+/// seguinte baixa só o resto. Em 01/12/2026 a primeira versão seguiu pedindo
+/// as 3 mil mensagens restantes, todas com 403.
+#[tokio::test(flavor = "multi_thread")]
+async fn cota_estourada_para_os_downloads() {
+    let d = DirTemp::novo("cota");
+    let mut c = Caixa::nova();
+    for i in 0..60 {
+        c.chegar(&format!("q{i:02}"), &["INBOX"]);
+    }
+    c.cota_raw = Some(10);
+    let (m, end) = subir(c).await;
+    let mut cfg = config(&d, end);
+    cfg.paralelo = 4;
+    cfg.pagina = 100;
+    let mut s = Sincronizador::new(&cfg).unwrap();
+    let e = s.ciclo().await.unwrap_err();
+    assert!(e.to_string().contains("(cota)"), "{e}");
+    let pedidos_raw = pedidos(&m, "raw");
+    assert!(
+        pedidos_raw <= 10 + 4,
+        "{pedidos_raw} pedidos: parou no primeiro 403 (mais os {} em andamento)",
+        4
+    );
+    let gravadas = em(&d, "Todos").len();
+    assert!((7..=10).contains(&gravadas), "{gravadas}");
+    assert_eq!(
+        s.arquivo().history_id(),
+        None,
+        "a volta completa não terminou"
+    );
+
+    m.lock().unwrap().cota_raw = None;
+    let r = s.ciclo().await.unwrap();
+    assert!(r.completa);
+    assert_eq!(r.baixadas, 60 - gravadas);
+    assert_eq!(em(&d, "Todos").len(), 60);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ritmo_espaca_os_pedidos() {
+    let d = DirTemp::novo("ritmo");
+    let mut c = Caixa::nova();
+    for i in 0..8 {
+        c.chegar(&format!("r{i}"), &["INBOX"]);
+    }
+    let (m, end) = subir(c).await;
+    let mut cfg = config(&d, end);
+    cfg.pagina = 100;
+    cfg.paralelo = 8;
+    // 600 por minuto: um a cada 100 ms, mesmo com 8 em paralelo
+    cfg.pedidos_por_minuto = 600;
+    let mut s = Sincronizador::new(&cfg).unwrap();
+    let inicio = std::time::Instant::now();
+    s.ciclo().await.unwrap();
+    let passou = inicio.elapsed();
+    let total: u32 = m
+        .lock()
+        .unwrap()
+        .pedidos
+        .iter()
+        .filter(|(k, _)| **k != "token")
+        .map(|(_, n)| n)
+        .sum();
+    assert!(total >= 14, "{total}");
+    let minimo = Duration::from_millis(100) * (total - 1);
+    assert!(
+        passou >= minimo,
+        "{total} pedidos em {passou:?}, mínimo {minimo:?}"
+    );
+    assert!(passou < minimo + Duration::from_secs(2), "{passou:?}");
 }
