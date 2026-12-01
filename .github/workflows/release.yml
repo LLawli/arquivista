@@ -53,7 +53,7 @@ jobs:
       - name: O binário é estático (a imagem é FROM scratch)
         run: |
           bin="target/${{ matrix.alvo }}/release/arquivista"
-          file "$bin" | tee /dev/stderr | grep -Eq 'static(-pie)? linked'
+          file "$bin" | tee /dev/stderr | grep -Eq '(statically|static-pie) linked'
           "$bin" --version
       - run: scripts/empacotar.sh "target/${{ matrix.alvo }}/release/arquivista" "$VERSAO" "${{ matrix.alvo }}"
       - uses: actions/upload-artifact@v4
